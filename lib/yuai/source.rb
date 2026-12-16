@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "base64"
 require "fiddle"
 require "fiddle/import"
 require "json"
@@ -187,6 +188,96 @@ module Yuai
       bytes = ptr[0, out_len].b
       Native.yuai_bytes_free(ptr, out_len)
       bytes
+    end
+
+    def handoff(secret, bundle_url, bridge_url, mode = "hydrate")
+      snap = snapshot
+      signed = Yuai.sign_snapshot(snap, secret)
+      {
+        "version" => 1,
+        "bundle_url" => bundle_url,
+        "snapshot" => Base64.strict_encode64(signed),
+        "bridge_url" => bridge_url,
+        "mode" => mode || "hydrate"
+      }
+    end
+
+    def handle_bridge_batch(requests_or_envelope)
+      requests =
+        if requests_or_envelope.is_a?(Array)
+          requests_or_envelope
+        elsif requests_or_envelope.is_a?(Hash)
+          requests_or_envelope["requests"] || requests_or_envelope[:requests] || []
+        else
+          []
+        end
+
+      responses = []
+      requests.each do |req|
+        op = (req["op"] || req[:op]).to_s
+        case op
+        when "subscribe", "refresh"
+          source_name = (req["source"] || req[:source]).to_s
+          query_name = (req["query"] || req[:query]).to_s
+          demand_id = req["demand_id"] || req[:demand_id]
+          kind = (req["kind"] || req[:kind]).to_s
+          args = req["args"] || req[:args] || {}
+          src = @sources[source_name]
+          fn =
+            if src.nil?
+              nil
+            elsif kind == "stream"
+              src.streams[query_name] || src.queries[query_name]
+            else
+              src.queries[query_name] || src.streams[query_name]
+            end
+          if fn
+            begin
+              val = fn.call(args)
+              ok = true
+            rescue StandardError => e
+              val = e.message
+              ok = false
+            end
+          else
+            val = "Unbound query #{source_name}.#{query_name}"
+            ok = false
+          end
+          responses << {
+            "type" => "data_result",
+            "demand_id" => demand_id,
+            "ok" => ok,
+            "value" => val
+          }
+        when "command"
+          source_name = (req["source"] || req[:source]).to_s
+          command_name = (req["command"] || req[:command]).to_s
+          command_id = req["command_id"] || req[:command_id]
+          args = req["args"] || req[:args] || {}
+          src = @sources[source_name]
+          fn = src&.commands&.[](command_name)
+          if fn
+            begin
+              val = fn.call(args)
+              ok = true
+            rescue StandardError => e
+              val = e.message
+              ok = false
+            end
+          else
+            val = "Unbound command #{source_name}.#{command_name}"
+            ok = false
+          end
+          responses << {
+            "type" => "command_result",
+            "command_id" => command_id,
+            "ok" => ok,
+            "value" => val
+          }
+        end
+      end
+
+      { "responses" => responses }
     end
 
     private

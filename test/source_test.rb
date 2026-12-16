@@ -68,6 +68,28 @@ class YuaiSourceTest < Minitest::Test
       signed = Yuai.sign_snapshot(snap, "secret-key")
       verified = Yuai.verify_snapshot(signed, "secret-key")
       assert_equal snap, verified
+
+      env = host.handoff("secret-key", "/assets/app.ybc", "/_yuai/bridge")
+      assert_equal 1, env["version"]
+      assert_equal "/assets/app.ybc", env["bundle_url"]
+      assert_equal "/_yuai/bridge", env["bridge_url"]
+      assert_equal "hydrate", env["mode"]
+      decoded = Base64.strict_decode64(env["snapshot"])
+      assert_equal snap, Yuai.verify_snapshot(decoded, "secret-key")
+
+      bridge_res = host.handle_bridge_batch({
+        "requests" => [
+          { "op" => "subscribe", "demand_id" => "d-1", "source" => "Greeter", "query" => "greeting", "args" => { "name" => "Client" } },
+          { "op" => "command", "command_id" => 7, "source" => "Greeter", "command" => "rename", "args" => { "next" => "Wire" } },
+          { "op" => "refresh", "demand_id" => "d-1", "source" => "Greeter", "query" => "greeting", "args" => { "name" => "Client" } },
+          { "op" => "unsubscribe", "demand_id" => "d-1" }
+        ]
+      })
+      assert_equal [
+        { "type" => "data_result", "demand_id" => "d-1", "ok" => true, "value" => "Hi Matz Client" },
+        { "type" => "command_result", "command_id" => 7, "ok" => true, "value" => "Hi Wire" },
+        { "type" => "data_result", "demand_id" => "d-1", "ok" => true, "value" => "Hi Wire Client" }
+      ], bridge_res["responses"]
     ensure
       host.close
     end
