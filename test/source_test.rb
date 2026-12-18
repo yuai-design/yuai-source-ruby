@@ -22,6 +22,7 @@ class YuaiSourceTest < Minitest::Test
 
   def test_end_to_end_ruby_source_host_and_signing
     src = <<~YUAI
+      use generic.*
       source Greeter {
         query greeting(name: String) : String
         command rename(next: String) : Result(String, String) invalidates [greeting]
